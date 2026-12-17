@@ -267,8 +267,17 @@ class PDFEditorApp:
             '• Szövegkiemelés: Válaszd a Szövegkiemelés módot, majd húzd a bal egérgombot '
             'a kijelölhető szövegen. Szkennelt oldalhoz használj áttetsző tollat. '
             'Ctrl+Z: utolsó jelölés visszavonása az aktuális oldalon.\n\n'
+            '• Szövegdoboz: húzz egy téglalapot, majd írd be a megjegyzést. '
+            'A Megjegyzésikon eszköznél kattints a helyére. A Nyilas szövegdoboz esetén '
+            'először kattints a nyíl hegyének helyére, majd húzd ki a dobozt.\n\n'
+            '• Komment szerkesztése: kattintással kijelölés, húzással mozgatás, a jobb alsó '
+            'fogantyúval átméretezés, a nyíl hegyénél a célpont mozgatása. Dupla kattintás: '
+            'szöveg és stílus módosítása. Delete: kijelölt komment törlése. '
+            'Esc: kijelölés vagy folyamatban lévő nyíl megszakítása. Ctrl+Z: visszavonás.\n\n'
             '• Mentés: a teljes dokumentum vagy a kijelölt lapok mentése és tömörítése '
-            'a rajzokat és a szövegkiemeléseket is tartalmazza. A forrásfájlok változatlanok maradnak.'
+            'a rajzokat, szövegkiemeléseket és natív kommenteket is tartalmazza. '
+            'A programmal készült kommentek mentés után újranyitva is szerkeszthetők. '
+            'A forrásfájlok változatlanok maradnak.'
         )
         QMessageBox.information(self.window, 'Súgó és Funkciók', sugo_szoveg)
 
