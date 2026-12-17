@@ -7,11 +7,11 @@ from dataclasses import dataclass
 
 import pymupdf
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QImage, QPixmap, QPainter, QTransform, QColor, QPen, QPainterPath, QShortcut, QKeySequence
+from PySide6.QtGui import QImage, QPixmap, QPainter, QTransform, QColor, QPen, QPainterPath, QShortcut, QKeySequence, QPolygonF
 from PySide6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, QWidget,
     QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QSplitter,
-    QColorDialog, QDoubleSpinBox, QMessageBox,
+    QColorDialog, QDoubleSpinBox, QMessageBox, QComboBox, QSpinBox,
 )
 
 
@@ -21,6 +21,86 @@ class InkStroke:
     points: list
     color: tuple
     width: float
+    opacity: float = 1.0
+
+
+@dataclass
+class TextHighlight:
+    # Native PDF text markup quads, in unrotated page coordinates.
+    quads: list
+    color: tuple
+    opacity: float
+
+
+def extract_glyphs(page):
+    """Keep PDF reading order, and the actual oriented character geometry."""
+    glyphs = []
+    flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    for block in page.get_text('rawdict', flags=flags, sort=True)['blocks']:
+        for line in block.get('lines', []):
+            for span in line['spans']:
+                group = len(glyphs)
+                for char in span.get('chars', []):
+                    q = pymupdf.recover_char_quad(line['dir'], span, char)
+                    if q.is_convex and not q.is_empty:
+                        glyphs.append((group, q, char['c']))
+    return glyphs
+
+
+def nearest_glyph(glyphs, point, max_distance=None):
+    best = None
+    best_score = (float('inf'), float('inf'))
+    for i, (_, quad, _) in enumerate(glyphs):
+        r = quad.rect
+        dx = max(r.x0 - point.x, 0, point.x - r.x1)
+        dy = max(r.y0 - point.y, 0, point.y - r.y1)
+        distance = math.hypot(dx, dy)
+        center = (quad.ul + quad.lr) / 2
+        score = (distance, math.hypot(center.x - point.x, center.y - point.y))
+        if score < best_score:
+            best, best_score = i, score
+    if max_distance is not None and best_score[0] > max_distance:
+        return None
+    return best
+
+
+def selection_quads(glyphs, start, end):
+    """Join adjacent glyphs from the same span into one oriented quad."""
+    lo, hi = sorted((start, end))
+    selected = glyphs[lo:hi + 1]
+    result = []
+    i = 0
+    while i < len(selected):
+        j = i + 1
+        while j < len(selected) and selected[j][0] == selected[i][0]:
+            j += 1
+        run = selected[i:j]
+        while run and run[0][2].isspace():
+            run = run[1:]
+        while run and run[-1][2].isspace():
+            run = run[:-1]
+        if run:
+            first, last = run[0][1], run[-1][1]
+            # Project all corners onto the span axes (also handles reverse runs).
+            u = first.ur - first.ul
+            length = math.hypot(u.x, u.y)
+            if length > 0:
+                ux, uy = u.x / length, u.y / length
+                v = first.ll - first.ul
+                vlen = math.hypot(v.x, v.y)
+                if vlen > 0:
+                    vx, vy = v.x / vlen, v.y / vlen
+                    corners = [pt for _, q, _ in run for pt in q]
+                    us = [pt.x * ux + pt.y * uy for pt in corners]
+                    vs = [pt.x * vx + pt.y * vy for pt in corners]
+                    def point(a, b):
+                        return pymupdf.Point(a * ux + b * vx, a * uy + b * vy)
+                    result.append(pymupdf.Quad(point(min(us), min(vs)),
+                                               point(max(us), min(vs)),
+                                               point(min(us), max(vs)),
+                                               point(max(us), max(vs))))
+        i = j
+    return result
 
 
 def write_ink(page, strokes):
@@ -33,19 +113,29 @@ def write_ink(page, strokes):
     if rotation:
         page.set_rotation(0)
     try:
+        # Ink is page content; native highlights are annotations above it.
         for stroke in strokes:
+            if isinstance(stroke, TextHighlight):
+                continue
             if not stroke.points:
                 continue
             points = [pymupdf.Point(x, y) for x, y in stroke.points]
             shape = page.new_shape()
             if len(points) == 1:
                 shape.draw_circle(points[0], stroke.width / 2)
-                shape.finish(width=0, color=None, fill=stroke.color)
+                shape.finish(width=0, color=None, fill=stroke.color,
+                             fill_opacity=stroke.opacity)
             else:
                 shape.draw_polyline(points)
                 shape.finish(width=stroke.width, color=stroke.color,
-                             lineCap=1, lineJoin=1, closePath=False)
+                             lineCap=1, lineJoin=1, closePath=False,
+                             stroke_opacity=stroke.opacity)
             shape.commit(overlay=True)
+        for stroke in strokes:
+            if isinstance(stroke, TextHighlight) and stroke.quads:
+                annot = page.add_highlight_annot(stroke.quads)
+                annot.set_colors(stroke=stroke.color)
+                annot.update(opacity=stroke.opacity, blend_mode='Multiply')
     finally:
         if rotation:
             page.set_rotation(rotation)
@@ -70,6 +160,14 @@ class PDFPageView(QGraphicsView):
         self._drawing = False
         self._pen_color = QColor('#e02020')
         self._pen_width = 2.0
+        self._pen_opacity = 1.0
+        self._highlight_color = QColor('#ffff00')
+        self._highlight_opacity = 0.65
+        self._highlighting = False
+        self._glyphs = None
+        self._selection_start = None
+        self._selection_end = None
+        self._selection_markup = None
         self._page_rect = QRectF()
         self._derotation = None
         self._render_scale = None
@@ -102,6 +200,7 @@ class PDFPageView(QGraphicsView):
         self._source = None
         self._page_key = None
         self._rotation = None
+        self._glyphs = None
         self._middle_pos = None
         self._restore_cursor()
         self._page_rect = QRectF()
@@ -245,20 +344,77 @@ class PDFPageView(QGraphicsView):
         super().wheelEvent(event)
 
     def _restore_cursor(self):
-        if self._drawing:
+        if self._highlighting:
+            self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+        elif self._drawing:
             self.viewport().setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.viewport().unsetCursor()
 
     def set_drawing(self, enabled):
+        self.set_tool('ink' if enabled else 'navigate')
+
+    def set_tool(self, tool):
         self.finish_stroke()
-        self._drawing = bool(enabled)
-        self.setDragMode(QGraphicsView.DragMode.NoDrag if enabled
+        self._drawing = tool == 'ink'
+        self._highlighting = tool == 'highlight'
+        self.setDragMode(QGraphicsView.DragMode.NoDrag if tool != 'navigate'
                          else QGraphicsView.DragMode.ScrollHandDrag)
         self._restore_cursor()
+        self.messageChanged.emit('')
 
     def set_pen_color(self, color):
-        self._pen_color = QColor(color)
+        if self._highlighting:
+            self._highlight_color = QColor(color)
+        else:
+            self._pen_color = QColor(color)
+
+    def set_opacity(self, percent):
+        if self._highlighting:
+            self._highlight_opacity = percent / 100.0
+        else:
+            self._pen_opacity = percent / 100.0
+
+    def _start_highlight(self, pos):
+        if not self._source:
+            return
+        if self._glyphs is None:
+            try:
+                with pymupdf.open(self._source[0]) as doc:
+                    self._glyphs = extract_glyphs(doc[self._source[1]])
+            except Exception as exc:
+                self.messageChanged.emit(f'Szövegkinyerési hiba: {exc}')
+                return
+        if not self._glyphs:
+            self.messageChanged.emit('Nincs kijelölhető szöveg. Szkennelt oldalhoz használj áttetsző tollat.')
+            return
+        point = self.viewport_to_pdf(pos)
+        if point is None:
+            return
+        idx = nearest_glyph(self._glyphs, point, max_distance=6.0)
+        if idx is None:
+            self.messageChanged.emit('A kiemelést a szövegen kezdd.')
+            return
+        self.messageChanged.emit('')
+        self._selection_start = idx
+        self._selection_end = idx
+        self._update_highlight(pos, force=True)
+
+    def _update_highlight(self, pos, force=False):
+        if self._selection_start is None:
+            return
+        point = self.viewport_to_pdf(pos)
+        if point is None:
+            return
+        idx = nearest_glyph(self._glyphs, point)
+        if idx is None or (idx == self._selection_end and not force):
+            return
+        self._selection_end = idx
+        color = self._highlight_color
+        self._selection_markup = TextHighlight(
+            selection_quads(self._glyphs, self._selection_start, idx),
+            (color.redF(), color.greenF(), color.blueF()), self._highlight_opacity)
+        self.viewport().update()
 
     def set_pen_width(self, width):
         self._pen_width = float(width)
@@ -268,11 +424,17 @@ class PDFPageView(QGraphicsView):
 
     def finish_stroke(self):
         stroke = self._active_stroke
-        if stroke is None:
+        markup = self._selection_markup
+        self._selection_start = self._selection_end = None
+        self._selection_markup = None
+        if stroke is None and markup is None:
             return
         self._active_stroke = None
-        if self._page_key is not None and stroke.points:
-            self._ink.setdefault(self._page_key, []).append(stroke)
+        if self._page_key is not None:
+            if stroke is not None and stroke.points:
+                self._ink.setdefault(self._page_key, []).append(stroke)
+            if markup is not None and markup.quads:
+                self._ink.setdefault(self._page_key, []).append(markup)
         self.inkChanged.emit()
         self.viewport().update()
 
@@ -303,6 +465,8 @@ class PDFPageView(QGraphicsView):
         strokes = self.current_strokes()
         if self._active_stroke is not None:
             strokes = [*strokes, self._active_stroke]
+        if self._selection_markup is not None:
+            strokes = [*strokes, self._selection_markup]
         if not strokes:
             return
         painter.save()
@@ -311,7 +475,9 @@ class PDFPageView(QGraphicsView):
             painter.setClipRect(self._page_rect, Qt.ClipOperation.IntersectClip)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             for stroke in strokes:
-                color = QColor.fromRgbF(*stroke.color)
+                if isinstance(stroke, TextHighlight):
+                    continue
+                color = QColor.fromRgbF(*stroke.color, stroke.opacity)
                 points = [pymupdf.Point(x, y) * self._rotation for x, y in stroke.points]
                 if len(points) == 1:
                     painter.setPen(Qt.PenStyle.NoPen)
@@ -329,6 +495,16 @@ class PDFPageView(QGraphicsView):
                     for p in points[1:]:
                         path.lineTo(p.x, p.y)
                     painter.drawPath(path)
+            # Match PDF highlight blending: black text remains black.
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+            painter.setPen(Qt.PenStyle.NoPen)
+            for markup in strokes:
+                if not isinstance(markup, TextHighlight):
+                    continue
+                painter.setBrush(QColor.fromRgbF(*markup.color, markup.opacity))
+                for quad in markup.quads:
+                    pts = [p * self._rotation for p in (quad.ul, quad.ur, quad.lr, quad.ll)]
+                    painter.drawPolygon(QPolygonF([QPointF(p.x, p.y) for p in pts]))
         finally:
             painter.restore()
 
@@ -352,13 +528,19 @@ class PDFPageView(QGraphicsView):
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
+        if self._highlighting and event.button() == Qt.MouseButton.LeftButton:
+            self.finish_stroke()
+            if self._middle_pos is None:
+                self._start_highlight(event.position())
+            event.accept()
+            return
         if self._drawing and event.button() == Qt.MouseButton.LeftButton:
             self.finish_stroke()
             p = self.viewport_to_pdf(event.position())
             if p is not None and self._middle_pos is None:
                 color = self._pen_color
                 self._active_stroke = InkStroke([(p.x, p.y)],
-                    (color.redF(), color.greenF(), color.blueF()), self._pen_width)
+                    (color.redF(), color.greenF(), color.blueF()), self._pen_width, self._pen_opacity)
                 self.viewport().update()
             event.accept()
             return
@@ -378,6 +560,13 @@ class PDFPageView(QGraphicsView):
                 v.setValue(v.value() - delta.y())
                 event.accept()
                 return
+        if self._highlighting:
+            if event.buttons() & Qt.MouseButton.LeftButton:
+                self._update_highlight(event.position())
+            else:
+                self.finish_stroke()
+            event.accept()
+            return
         if self._drawing:
             if event.buttons() & Qt.MouseButton.LeftButton:
                 self._append_point(event.position())
@@ -391,6 +580,11 @@ class PDFPageView(QGraphicsView):
         if event.button() == Qt.MouseButton.MiddleButton and self._middle_pos is not None:
             self._middle_pos = None
             self._restore_cursor()
+            event.accept()
+            return
+        if self._highlighting and event.button() == Qt.MouseButton.LeftButton:
+            self._update_highlight(event.position())
+            self.finish_stroke()
             event.accept()
             return
         if self._drawing and event.button() == Qt.MouseButton.LeftButton:
@@ -447,11 +641,12 @@ class PDFPreview(QWidget):
         toolbar.addStretch(1)
         ink_toolbar = QHBoxLayout()
         ink_toolbar.setContentsMargins(0, 0, 0, 0)
-        self.draw_button = QPushButton('Rajzolás', self)
-        self.draw_button.setCheckable(True)
-        self.draw_button.setToolTip('Bal egérgomb: rajzolás. Középső: lap mozgatása.')
-        self.draw_button.toggled.connect(self.view.set_drawing)
-        self.draw_button.toggled.connect(lambda checked: self.draw_button.setText('Rajzolás: BE' if checked else 'Rajzolás'))
+        self.tool_box = QComboBox(self)
+        self.tool_box.addItem('Navigáció', 'navigate')
+        self.tool_box.addItem('Rajzolás', 'ink')
+        self.tool_box.addItem('Szövegkiemelés', 'highlight')
+        self.tool_box.setToolTip('Bal egérgomb: választott eszköz. Középső: lap mozgatása.')
+        self.tool_box.currentIndexChanged.connect(self._change_tool)
         self.color_button = QPushButton('Szín', self)
         self.color_button.clicked.connect(self._choose_color)
         self._show_color()
@@ -463,14 +658,27 @@ class PDFPreview(QWidget):
         self.width_box.setSuffix(' pt')
         self.width_box.setToolTip('Vonalvastagság PDF-pontban')
         self.width_box.valueChanged.connect(self.view.set_pen_width)
+        self.opacity_box = QSpinBox(self)
+        self.opacity_box.setRange(5, 100)
+        self.opacity_box.setSingleStep(5)
+        self.opacity_box.setSuffix(' %')
+        self.opacity_box.setValue(100)
+        self.opacity_box.setToolTip('Fedettség: 100% = átlátszatlan, kisebb érték = áttetsző')
+        self.opacity_box.valueChanged.connect(self.view.set_opacity)
         self.undo_button = QPushButton('Visszavonás', self)
         self.undo_button.clicked.connect(self.view.undo_stroke)
-        self.clear_button = QPushButton('Rajz törlése', self)
+        self.clear_button = QPushButton('Jelölések törlése', self)
         self.clear_button.clicked.connect(self._clear_ink)
-        for control in (self.draw_button, self.color_button, self.width_box,
-                        self.undo_button, self.clear_button):
+        for control in (self.tool_box, self.color_button, self.width_box):
             ink_toolbar.addWidget(control)
+        ink_toolbar.addWidget(QLabel('Fedettség:', self))
+        ink_toolbar.addWidget(self.opacity_box)
         ink_toolbar.addStretch(1)
+        history_toolbar = QHBoxLayout()
+        history_toolbar.setContentsMargins(0, 0, 0, 0)
+        history_toolbar.addWidget(self.undo_button)
+        history_toolbar.addWidget(self.clear_button)
+        history_toolbar.addStretch(1)
         self.undo_shortcut = QShortcut(QKeySequence('Ctrl+Z'), self)
         self.undo_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.undo_shortcut.activated.connect(self.view.undo_stroke)
@@ -479,6 +687,7 @@ class PDFPreview(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(toolbar)
         layout.addLayout(ink_toolbar)
+        layout.addLayout(history_toolbar)
         layout.addWidget(self.view, 1)
         layout.addWidget(self.status)
         self.view.zoomChanged.connect(self._update_zoom)
@@ -490,21 +699,36 @@ class PDFPreview(QWidget):
         for button in self.buttons:
             button.setEnabled(bool(scale))
 
+    def _change_tool(self, *_):
+        self.view.set_tool(self.tool_box.currentData())
+        self.opacity_box.blockSignals(True)
+        try:
+            opacity = self.view._highlight_opacity if self.view._highlighting else self.view._pen_opacity
+            self.opacity_box.setValue(round(opacity * 100))
+        finally:
+            self.opacity_box.blockSignals(False)
+        self._show_color()
+        self._update_ink_controls()
+
     def _show_color(self):
-        color = self.view._pen_color
+        color = self.view._highlight_color if self.view._highlighting else self.view._pen_color
         text_color = '#ffffff' if color.lightness() < 130 else '#000000'
         self.color_button.setStyleSheet(f'QPushButton {{ background-color: {color.name()}; color: {text_color}; }}')
 
     def _choose_color(self):
-        color = QColorDialog.getColor(self.view._pen_color, self, 'Toll színe')
+        initial = self.view._highlight_color if self.view._highlighting else self.view._pen_color
+        color = QColorDialog.getColor(initial, self, 'Jelölés színe')
         if color.isValid():
             self.view.set_pen_color(color)
             self._show_color()
 
     def _update_ink_controls(self):
         available = self.view._source is not None
-        for control in (self.draw_button, self.color_button, self.width_box):
-            control.setEnabled(available)
+        self.tool_box.setEnabled(available)
+        editing = available and (self.view._drawing or self.view._highlighting)
+        self.color_button.setEnabled(editing)
+        self.opacity_box.setEnabled(editing)
+        self.width_box.setEnabled(available and self.view._drawing)
         has_ink = available and bool(self.view.current_strokes())
         self.undo_button.setEnabled(has_ink)
         self.undo_shortcut.setEnabled(has_ink)
@@ -513,7 +737,7 @@ class PDFPreview(QWidget):
     def _clear_ink(self):
         self.view.finish_stroke()
         if self.view.current_strokes() and QMessageBox.question(
-                self, 'Rajz törlése', 'Törlöd az aktuális oldal összes új rajzát?',
+                self, 'Jelölések törlése', 'Törlöd az aktuális oldal összes új rajzát és kiemelését?',
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             self.view.forget_page(self.view._page_key)

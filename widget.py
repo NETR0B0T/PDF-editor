@@ -263,10 +263,12 @@ class PDFEditorApp:
             '• Sorrend cseréje: Húzd a lapokat az új helyükre.\n\n'
             '• Lapok törlése: Jelöld ki a lapokat, majd Delete a listában.\n\n'
             '• Előnézet: Ctrl + egérgörgő a nagyításhoz, középső egérgomb a mozgatáshoz.\n\n'
-            '• Rajzolás: Kapcsold be a Rajzolás gombot, válassz színt és vastagságot, '
-            'majd húzd a bal egérgombot. Ctrl+Z: utolsó vonás visszavonása az aktuális oldalon.\n\n'
+            '• Rajzolás: Válaszd a Rajzolás módot, állítsd be a színt, vastagságot és fedettséget.\n\n'
+            '• Szövegkiemelés: Válaszd a Szövegkiemelés módot, majd húzd a bal egérgombot '
+            'a kijelölhető szövegen. Szkennelt oldalhoz használj áttetsző tollat. '
+            'Ctrl+Z: utolsó jelölés visszavonása az aktuális oldalon.\n\n'
             '• Mentés: a teljes dokumentum vagy a kijelölt lapok mentése és tömörítése '
-            'a rajzokat is tartalmazza. A forrásfájlok változatlanok maradnak.'
+            'a rajzokat és a szövegkiemeléseket is tartalmazza. A forrásfájlok változatlanok maradnak.'
         )
         QMessageBox.information(self.window, 'Súgó és Funkciók', sugo_szoveg)
 
