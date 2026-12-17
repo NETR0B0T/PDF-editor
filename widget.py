@@ -2,6 +2,7 @@ import sys
 import os
 import tempfile
 import pymupdf
+from pdf_preview import install_pdf_preview
 import pythoncom
 import win32com.client
 
@@ -158,44 +159,24 @@ class PDFEditorApp:
         self.active_threads = []
 
         # Előnézet beállításai
-        self.window.lblPreview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.window.lblPreview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.window.lblPreview.setText("Válassz ki egy lapot az előnézethez.")
+        self.preview = install_pdf_preview(self.window)
         self.window.listWidget.itemSelectionChanged.connect(self.update_preview)
+        self.window.listWidget.currentItemChanged.connect(self.update_preview)
 
     def show(self):
         self.window.show()
 
-    def update_preview(self):
-        selected_items = self.window.listWidget.selectedItems()
-        if not selected_items:
-            self.window.lblPreview.clear()
-            self.window.lblPreview.setText("Válassz ki egy lapot az előnézethez.")
+    def update_preview(self, *_):
+        selected = self.window.listWidget.selectedItems()
+        if not selected:
+            self.preview.clear_page()
             return
-
-        item = selected_items[0]
+        item = self.window.listWidget.currentItem()
+        if item is None or not item.isSelected():
+            item = selected[0]
         file_path, page_num = item.data(Qt.UserRole)
+        self.preview.set_page(file_path, page_num)
 
-        try:
-            doc = pymupdf.open(file_path)
-            page = doc.load_page(page_num)
-            zoom = pymupdf.Matrix(1.5, 1.5)
-            pix = page.get_pixmap(matrix=zoom)
-
-            qimg = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888)
-            pixmap = QPixmap.fromImage(qimg)
-
-            scaled_pixmap = pixmap.scaled(
-                self.window.lblPreview.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation
-            )
-
-            self.window.lblPreview.setPixmap(scaled_pixmap)
-            doc.close()
-
-        except Exception as e:
-            self.window.lblPreview.setText(f"Előnézet hiba: {e}")
 
     def delete_pages(self):
         for item in self.window.listWidget.selectedItems():

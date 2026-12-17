@@ -5,8 +5,9 @@ __pycache__/
 # Virtual environments
 venv/
 .venv/
+venv_backup/
 
-# PyInstaller
+# Build files
 build/
 dist/
 
@@ -14,6 +15,14 @@ dist/
 .ropeproject/
 .idea/
 *.user
+
+# Backup files
+*.bak
+
+# Installation files
+install_preview.py
+OLVASS_EL.txt
+PDF_editor_zoom_update.zip
 
 # Windows
 Thumbs.db
