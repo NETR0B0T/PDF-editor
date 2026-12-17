@@ -1,71 +1,18 @@
-Windows export – PDF Editor (CMD)
-
-1. Lépés: A virtuális környezet ellenőrzése és létrehozása, ha szükséges
-
-Nyiss egy CMD ablakot, és lépj a projekt mappájába:
-
-cd /d D:\PDF_editor\PDF_editor
-
-Ellenőrizd, hogy létezik-e a venv mappa:
-
-dir /ad venv
-
-Ha a venv már létezik, NE futtasd újra a létrehozási parancsot.
-Ugorj a 2. lépésre. Ha még nem létezik, futtasd:
+1. Lépés: Hozzunk létre egy tiszta Venv-et
+Futtasd le ezt a parancsot a projekted mappájában (D:\PDF_editor\PDF_editor):
 
 python -m venv venv
 
-2. Lépés: A venv aktiválása és ellenőrzése
+2. Lépés: Aktiváljuk a Venv-et
+Aktiválnunk kell, hogy a következő parancsok már ebbe a tiszta környezetbe telepítsenek:
 
-venv\Scripts\activate.bat
+venv\Scripts\activate
 
-A parancssor elején meg kell jelennie a (venv) előtagnak.
-Az alábbi parancsokat egyenként futtasd (mindegyik után Enter):
-
-python --version
-python -m pip --version
-where python
-
-A where python első találata legyen:
-D:\PDF_editor\PDF_editor\venv\Scripts\python.exe
-
-A pip elérési útjának szintén a projekt venv mappájába kell mutatnia.
-Ha az ellenőrzések sikeresek, folytasd a 3. lépéssel.
-Ha a venv már aktív és ellenőrzött, az 1–2. lépést kihagyhatod.
-
-Hibaelhárítás (csak ha a meglévő venv nem működik):
-Ha aktív a venv, először futtasd: deactivate
-Zárd be a PDF Editor alkalmazást, a Qt Creatort és a venv-et használó
-Python-folyamatokat. A projekt mappájában nevezd át a régi venv-et
-(ha a venv_backup név még nem foglalt), majd hozd létre újra:
-
-ren venv venv_backup
-python -m venv venv
-venv\Scripts\activate.bat
-
-Ismételd meg a 2. lépés három ellenőrző parancsát. Ha bármelyik parancs
-hibát jelez, ne folytasd a telepítést vagy a buildet a hiba megoldásáig.
-
-3. Lépés: Szükséges csomagok telepítése a venv-be
-
-Az aktív és ellenőrzött venv-ben egyenként futtasd:
+3. Lépés: Szükséges csomagok telepítése a Venv-be
+Mivel ez egy teljesen új, üres környezet, fel kell telepítenünk ide a programodhoz szükséges három külső csomagot:
 
 python -m pip install --upgrade pip
 python -m pip install PySide6 PyMuPDF pywin32 pyinstaller
 
-Ha a csomagok már telepítve vannak, a pip a megfelelő meglévő verziókat
-felhasználja. Csak sikeres telepítés után folytasd.
-
-4. Lépés: A build indítása a venv-ből
-
-A projekt mappájában, az aktív venv-ből futtasd:
-
-python -m PyInstaller --noconsole --onefile --add-data "mainwindow.ui;." widget.py
-
-5. Lépés: Az elkészült alkalmazás ellenőrzése
-
-Sikeres build esetén a futtatható állomány:
-D:\PDF_editor\PDF_editor\dist\widget.exe
-
-Indítsd el az alkalmazást, és ellenőrizd a PDF megnyitását, az előnézetet
-és a PDF exportálását. Új build előtt zárd be a korábban elkészült EXE-t.
+4. Lépés: A fordítás (Build) indítása a Venv-ből
+Ha feltelepültek, máris indíthatod a fordítást a már megszokott paranccsal (mivel a venv-ben vagyunk, a PyInstaller is onnan fut):
