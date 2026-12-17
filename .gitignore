@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+
+# Virtual environments
+venv/
+.venv/
+
+# PyInstaller
+build/
+dist/
+
+# IDE settings
+.ropeproject/
+.idea/
+*.user
+
+# Windows
+Thumbs.db
+Desktop.ini

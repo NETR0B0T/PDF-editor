@@ -5,7 +5,7 @@ import pymupdf
 import pythoncom
 import win32com.client
 
-from PySide6.QtWidgets import QApplication, QFileDialog, QListWidgetItem, QAbstractItemView, QSizePolicy, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QListWidgetItem, QAbstractItemView, QSizePolicy, QMessageBox, QInputDialog
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtGui import QIcon, QPixmap, QImage, QShortcut, QKeySequence
 from PySide6.QtCore import Qt, QSize, QThread, Signal, QObject, QEvent, QFile
@@ -133,6 +133,10 @@ class PDFEditorApp:
 
         self.window.actionPDF_Hozzaadasa.triggered.connect(self.add_pdf_dialog)
         self.window.actionMentes.triggered.connect(self.save_pdf)
+        # Tömörítés gomb a felső menüsávban
+        tomorites_gomb = self.window.menuBar().addAction("Tömörítés")
+        tomorites_gomb.triggered.connect(self.compress_and_save_pdf)
+
         # Közvetlenül a menüsávhoz adunk egy kattintható "Súgó" gombot
         sugo_gomb = self.window.menuBar().addAction("Súgó")
         sugo_gomb.triggered.connect(self.show_help)
@@ -227,7 +231,70 @@ class PDFEditorApp:
             return
 
         self._execute_save(save_path, only_selected=False)
+    #-------
+    def compress_and_save_pdf(self):
+        if self.window.listWidget.count() == 0:
+            QMessageBox.warning(self.window, "Üres lista", "Előbb tölts be legalább egy PDF-et a tömörítéshez!")
+            return
 
+        # Tömörítési szint kiválasztása
+        szintek = [
+            "Enyhe (veszteségmentes, csak felesleges adatok törlése)",
+            "Közepes (ajánlott – 150 DPI, jó minőség)",
+            "Erős (kis fájlméret – 96 DPI, webes/e-mail küldéshez)"
+        ]
+        valasztas, ok = QInputDialog.getItem(
+            self.window, "PDF Tömörítés", "Válaszd ki a tömörítés erősségét:", szintek, 1, False
+        )
+        if not ok:
+            return
+
+        save_path, _ = QFileDialog.getSaveFileName(
+            self.window, "Tömörített PDF mentése", "", "PDF fájlok (*.pdf)"
+        )
+        if not save_path:
+            return
+
+        new_doc = pymupdf.open()
+        opened_docs = {}
+
+        try:
+            # Összeállítjuk a jelenlegi listából a dokumentumot
+            for i in range(self.window.listWidget.count()):
+                item = self.window.listWidget.item(i)
+                source_path, original_page_num = item.data(Qt.UserRole)
+
+                if source_path not in opened_docs:
+                    opened_docs[source_path] = pymupdf.open(source_path)
+
+                src_doc = opened_docs[source_path]
+                new_doc.insert_pdf(src_doc, from_page=original_page_num, to_page=original_page_num)
+
+            # Képek újratömörítése a választott szint alapján
+            if valasztas == szintek[1]:  # Közepes
+                new_doc.rewrite_images(dpi_threshold=150, dpi_target=120, quality=70)
+            elif valasztas == szintek[2]:  # Erős
+                new_doc.rewrite_images(dpi_threshold=100, dpi_target=96, quality=50)
+
+            # Mentés maximális szerkezeti tömörítéssel
+            new_doc.save(save_path, garbage=4, deflate=True, clean=True)
+
+            # Eredmény kiírása (végső fájlméret MB-ban)
+            size_mb = os.path.getsize(save_path) / (1024 * 1024)
+            QMessageBox.information(
+                self.window, "Kész!",
+                f"A tömörített PDF sikeresen elmentve.\nVégső méret: {size_mb:.2f} MB"
+            )
+
+        except Exception as e:
+            QMessageBox.critical(self.window, "Hiba", f"Hiba történt tömörítés közben:\n{e}")
+
+        finally:
+            new_doc.close()
+            for doc in opened_docs.values():
+                doc.close()
+
+    #-------
     def save_selected_pdf(self):
         if not self.window.listWidget.selectedItems():
             return
